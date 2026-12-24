@@ -74,20 +74,20 @@ frontend:
 
 backend_ubi10_base_image:
   type: str
-  default: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1775622738
+  default: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1779788807
   choices:
-    UBI 10 regular: registry.access.redhat.com/ubi10/ubi:10.1-1775622738
-    UBI 10 minimal: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1775622738
-    UBI 10 micro: registry.access.redhat.com/ubi10/ubi-micro:10.1-1775622738
+    UBI 10 regular: registry.access.redhat.com/ubi10/ubi:10.1-1779773234
+    UBI 10 minimal: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1779788807
+    UBI 10 micro: registry.access.redhat.com/ubi10/ubi-micro:10.1-1778532954
   when: "{{ backend }}"
   help: Which UBI 10 base image should be used for the backend container?
 
 job_ubi10_base_image:
   type: str
-  default: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1775622738
+  default: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1779788807
   choices:
-    UBI 10 regular: registry.access.redhat.com/ubi10/ubi:10.1-1775622738
-    UBI 10 minimal: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1775622738
-    UBI 10 micro: registry.access.redhat.com/ubi10/ubi-micro:10.1-1775622738
+    UBI 10 regular: registry.access.redhat.com/ubi10/ubi:10.1-1779773234
+    UBI 10 minimal: registry.access.redhat.com/ubi10/ubi-minimal:10.1-1779788807
+    UBI 10 micro: registry.access.redhat.com/ubi10/ubi-micro:10.1-1778532954
   when: "{{ job }}"
   help: Which UBI 10 base image should be used for the job container?

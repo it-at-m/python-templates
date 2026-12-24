@@ -12,3 +12,15 @@ npm run dev
 > **First-time setup:** After applying this template, commit the generated
 > `package-lock.json` before running a Docker build (`npm ci` requires it).
 > This is analogous to committing `uv.lock` for the Python backend/job.
+
+## SBOM (CycloneDX)
+
+Generate a CycloneDX SBOM of production dependencies (direct and transitive) with:
+
+```bash
+npm run sbom
+```
+
+This writes `application.cdx.json` to the frontend root. `npm run build` also generates `dist/application.cdx.json` automatically (`postbuild`).
+
+The `sbom.yml` GitHub Actions workflow runs `npm run sbom` and uploads the result on pull requests, pushes to `main`, and manual runs. Inside the Docker container the SBOM is served at `/actuator/sbom/application` (direct access to `/application.cdx.json` returns `404`).

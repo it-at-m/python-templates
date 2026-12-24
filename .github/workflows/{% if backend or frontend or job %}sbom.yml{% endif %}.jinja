@@ -1,0 +1,98 @@
+name: SBOM
+
+on:
+    pull_request:
+    push:
+        branches:
+            - main
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+{%- if backend %}
+    sbom-backend:
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: "{{ module_name }}-backend"
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+              with:
+                  python-version-file: "{{ module_name }}-backend/.python-version"
+            - name: Generate CycloneDX SBOM
+              run: uv export --format cyclonedx1.5 --no-dev --preview-features sbom-export --output-file application.cdx.json > /dev/null
+            - name: Verify CycloneDX SBOM
+              run: python3 -c "import json; d = json.load(open('application.cdx.json')); assert d['bomFormat'] == 'CycloneDX' and len(d['components']) > 0"
+            - name: Stage SBOM for upload
+              run: cp application.cdx.json "{{ module_name }}-backend.cdx.json"
+            - name: Upload SBOM artifact
+              # With archive: false, upload-artifact uses the file basename as the artifact name.
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  path: "{{ module_name }}-backend/{{ module_name }}-backend.cdx.json"
+                  retention-days: 5
+                  archive: false
+                  if-no-files-found: error
+{%- endif %}
+{%- if job %}
+    sbom-job:
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: "{{ module_name }}-job"
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+              with:
+                  python-version-file: "{{ module_name }}-job/.python-version"
+            - name: Generate CycloneDX SBOM
+              run: uv export --format cyclonedx1.5 --no-dev --preview-features sbom-export --output-file application.cdx.json > /dev/null
+            - name: Verify CycloneDX SBOM
+              run: python3 -c "import json; d = json.load(open('application.cdx.json')); assert d['bomFormat'] == 'CycloneDX' and len(d['components']) > 0"
+            - name: Stage SBOM for upload
+              run: cp application.cdx.json "{{ module_name }}-job.cdx.json"
+            - name: Upload SBOM artifact
+              # With archive: false, upload-artifact uses the file basename as the artifact name.
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  path: "{{ module_name }}-job/{{ module_name }}-job.cdx.json"
+                  retention-days: 5
+                  archive: false
+                  if-no-files-found: error
+{%- endif %}
+{%- if frontend %}
+    sbom-frontend:
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: "{{ module_name }}-frontend"
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+              with:
+                  node-version: "22"
+            - name: Install dependencies
+              run: |
+                  if [ -f package-lock.json ]; then
+                      npm ci --ignore-scripts
+                  else
+                      npm install --ignore-scripts
+                  fi
+            - name: Generate CycloneDX SBOM
+              run: npm run sbom
+            - name: Verify CycloneDX SBOM
+              run: node -e "const d = require('./application.cdx.json'); if (d.bomFormat !== 'CycloneDX' || !d.components || d.components.length === 0) process.exit(1);"
+            - name: Stage SBOM for upload
+              run: cp application.cdx.json "{{ module_name }}-frontend.cdx.json"
+            - name: Upload SBOM artifact
+              # With archive: false, upload-artifact uses the file basename as the artifact name.
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  path: "{{ module_name }}-frontend/{{ module_name }}-frontend.cdx.json"
+                  retention-days: 5
+                  archive: false
+                  if-no-files-found: error
+{%- endif %}
