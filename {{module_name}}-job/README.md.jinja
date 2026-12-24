@@ -8,3 +8,17 @@ Simple HTTPX-based background job scaffold.
 uv sync
 uv run python main.py
 ```
+
+## Lockfile
+
+`uv sync` creates `uv.lock`. Commit `uv.lock` to version control — it is required for the reproducible Docker build (`uv sync --frozen`).
+
+## SBOM (CycloneDX)
+
+Generate a CycloneDX SBOM of production dependencies (direct and transitive) locally with:
+
+```bash
+uv export --format cyclonedx1.5 --no-dev --output-file application.cdx.json
+```
+
+The `sbom.yml` GitHub Actions workflow generates and uploads this file automatically on pull requests, pushes to `main`, and manual runs.

@@ -13,6 +13,8 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --no-dev --no-install-project --frozen
 
+RUN uv export --format cyclonedx1.5 --no-dev --frozen --preview-features sbom-export --output-file application.cdx.json > /dev/null
+
 COPY . /app/{{ module_name }}/
 
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -35,7 +37,7 @@ LABEL org.opencontainers.image.authors="{{ oci_authors }}" \
 
 ENV PATH="/app/{{ module_name }}/.venv/bin:$PATH"
 
-RUN useradd -r -u 1001 -g root appuser && chown -R appuser /app
+RUN printf 'appuser:x:1001:0:appuser:/app:/usr/sbin/nologin\n' >> /etc/passwd && chown -R 1001:0 /app
 
 USER appuser
 

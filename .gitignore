@@ -365,3 +365,5 @@ vite.config.ts.timestamp-*
 
 # Custom
 .claude/settings.local.json
+# CycloneDX SBOM
+application.cdx.json

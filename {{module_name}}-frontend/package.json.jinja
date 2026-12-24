@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --build && vite build",
+    "postbuild": "cyclonedx-npm --omit dev --omit optional --output-reproducible -o dist/application.cdx.json",
+    "sbom": "cyclonedx-npm --omit dev --omit optional --output-reproducible -o application.cdx.json",
     "preview": "vite preview",
-    "typecheck": "vue-tsc --build --noEmit",
+    "typecheck": "vue-tsc --build",
     "lint": "prettier --check .",
     "fix": "prettier --write ."
   },
@@ -15,6 +17,7 @@
     "vue": "3.5.27"
   },
   "devDependencies": {
+    "@cyclonedx/cyclonedx-npm": "7.0.1",
     "@muenchen/prettier-codeformat": "1.0.2",
     "@tsconfig/node-lts": "22.0.4",
     "@types/node": "22.19.17",

@@ -6,5 +6,6 @@ __pycache__
 .git
 dist
 build
+application.cdx.json
 .env
 .env.*

@@ -2,7 +2,6 @@ import asyncio
 
 import httpx
 
-
 EXAMPLE_URL = "https://jsonplaceholder.typicode.com/todos/1"
 
 
