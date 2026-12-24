@@ -19,11 +19,11 @@ These lockfiles are required by the Dockerfiles (`uv sync --frozen` / `npm ci`) 
 
 ## SBOM (Software Bill of Materials)
 
-The `sbom.yml` CI workflow generates **CycloneDX** SBOMs automatically on pull requests, pushes to `main`, and manual workflow runs, and uploads them as uncompressed GitHub Actions artifacts (retained for 5 days):
+The `sbom.yml` CI workflow generates **CycloneDX** SBOMs automatically on pull requests, pushes to `main`, and manual workflow runs, and uploads them as uncompressed GitHub Actions artifacts (`archive: false`, retained for 5 days). With `archive: false`, `upload-artifact` names each artifact after the uploaded file's basename:
 
-- `{{ module_name }}-backend-sbom` (when backend is enabled)
-- `{{ module_name }}-job-sbom` (when job is enabled)
-- `{{ module_name }}-frontend-sbom` (when frontend is enabled)
+- `{{ module_name }}-backend.cdx.json` (when backend is enabled)
+- `{{ module_name }}-job.cdx.json` (when job is enabled)
+- `{{ module_name }}-frontend.cdx.json` (when frontend is enabled)
 
 Each artifact contains `application.cdx.json` with the direct and transitive **production** dependencies and their versions. Runtime endpoints are available at `/actuator/sbom/application` (matching RefArch conventions):
 
