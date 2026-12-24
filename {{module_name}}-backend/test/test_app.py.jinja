@@ -1,10 +1,13 @@
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from {{ module_name }} import app as app_module
+from {{ module_name }} import export_openapi
 from {{ module_name }}.app import app
+from {{ module_name }}.settings import settings
 
 
 def test_healthz() -> None:
@@ -16,6 +19,43 @@ def test_healthz() -> None:
     assert response.json() == {"status": "ok"}
 
 
+def test_actuator_health_and_probes() -> None:
+    client = TestClient(app)
+
+    assert client.get("/actuator/health").json() == {"status": "UP"}
+    assert client.get("/actuator/health/liveness").json() == {"status": "UP"}
+    assert client.get("/actuator/health/readiness").json() == {"status": "UP"}
+
+
+def test_actuator_info() -> None:
+    client = TestClient(app)
+
+    response = client.get("/actuator/info")
+
+    assert response.status_code == 200
+    assert response.json() == {"application": {"name": settings.app_name, "version": settings.app_version}}
+
+
+def test_openapi_contains_actuator_operations() -> None:
+    client = TestClient(app)
+
+    spec = client.get("/openapi.json").json()
+
+    assert spec["openapi"].startswith("3.1")
+    health_get = spec["paths"]["/actuator/health"]["get"]
+    assert health_get["tags"] == ["Actuator"]
+    assert health_get["operationId"] == "health"
+
+
+def test_me_without_auth_enabled() -> None:
+    client = TestClient(app)
+
+    response = client.get("/api/me")
+
+    assert response.status_code == 200
+    assert response.json()["authenticated"] is False
+
+
 def test_sbom_returns_404_when_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(app_module, "SBOM_PATH", tmp_path / "application.cdx.json")
     client = TestClient(app)
@@ -23,6 +63,17 @@ def test_sbom_returns_404_when_missing(monkeypatch: pytest.MonkeyPatch, tmp_path
     response = client.get("/actuator/sbom/application")
 
     assert response.status_code == 404
+
+
+def test_export_openapi(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    output = tmp_path / "specs" / "openapi.json"
+    monkeypatch.setattr("sys.argv", ["export_openapi", "-o", str(output)])
+
+    export_openapi.main()
+
+    spec = json.loads(output.read_text(encoding="utf-8"))
+    assert spec["openapi"].startswith("3.1")
+    assert "/actuator/health" in spec["paths"]
 
 
 def test_sbom_returns_sbom_when_present(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -36,3 +87,15 @@ def test_sbom_returns_sbom_when_present(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/json"
     assert response.json()["bomFormat"] == "CycloneDX"
+
+
+def test_sbom_disabled_by_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sbom_file = tmp_path / "application.cdx.json"
+    sbom_file.write_text('{"bomFormat": "CycloneDX"}', encoding="utf-8")
+    monkeypatch.setattr(app_module, "SBOM_PATH", sbom_file)
+    monkeypatch.setattr(app_module.settings, "sbom_enabled", False)
+    client = TestClient(app)
+
+    response = client.get("/actuator/sbom/application")
+
+    assert response.status_code == 404

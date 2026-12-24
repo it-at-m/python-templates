@@ -9,6 +9,10 @@ npm install
 npm run dev
 ```
 
+The Vite dev server runs on port `8081` and proxies `/api` and `/actuator` to `VITE_GATEWAY_URL` (default `http://localhost:8083`, i.e. `refarch-gateway`). Set `VITE_GATEWAY_URL` to point somewhere else (for example `http://localhost:8080` when developing directly against a standalone backend).
+
+When using `refarch-gateway` login and cookies, always open the app **through the gateway** (default `http://localhost:8083`) so OAuth2 login and session cookies work, and send `X-XSRF-TOKEN` (from the `XSRF-TOKEN` cookie) on non-GET requests.
+
 > **First-time setup:** After applying this template, commit the generated
 > `package-lock.json` before running a Docker build (`npm ci` requires it).
 > This is analogous to committing `uv.lock` for the Python backend/job.

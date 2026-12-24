@@ -8,12 +8,9 @@ Add your project introduction, setup instructions, and deployment notes here.
 
 After applying the Copier template, generate and commit the lockfiles before your first Docker build:
 
-{% if backend or job %}
 **Python backend/job** — run `uv lock` (or `uv sync`) and commit the generated `uv.lock`.
-{% endif %}
-{% if frontend %}
+
 **Vue frontend** — run `npm install` inside `{{ module_name }}-frontend/` and commit the generated `package-lock.json`.
-{% endif %}
 
 These lockfiles are required by the Dockerfiles (`uv sync --frozen` / `npm ci`) to produce reproducible images.
 
@@ -29,6 +26,12 @@ Each artifact contains `application.cdx.json` with the direct and transitive **p
 
 - **Backend:** Generated during `docker build` into the image. Locally it returns `404` until `uv export --format cyclonedx1.5 --no-dev --output-file application.cdx.json` has been run in the backend directory.
 - **Frontend:** Generated into `dist/application.cdx.json` during `npm run build` and served by nginx.
+
+On the backend, SBOM serving can be disabled via environment variable `{{ project_name | upper | replace('-', '_') }}_SBOM_ENABLED=false`.
+
+## RefArch integration
+
+This template is compatible with `it-at-m` RefArch (`refarch-gateway` and the RefArch Vue frontend). See the [RefArch gateway & frontend compatibility](./refarch-compatibility.md) guide for JWT validation, actuator endpoints, OpenAPI export, and running the local Keycloak + gateway stack with `docker compose --profile refarch up --build`.
 
 ::: warning Security
 Exposing SBOMs publicly can reveal vulnerable dependency versions (see [RefArch security documentation](https://refarch.oss.muenchen.de/cross-cutting-concepts/security.html#disable-sbom-exposing)). For closed-source or public deployments, restrict access at the gateway or disable the endpoints.

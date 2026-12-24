@@ -1,13 +1,36 @@
+{%- set env_prefix = project_name | upper | replace('-', '_') ~ '_' -%}
+{%- set gateway_routes = [] -%}
+{%- set _ = gateway_routes.append({"id": "sso", "uri": "http://refarch-keycloak:8100/", "predicate": "Path=/api/sso/userinfo", "filters": ["RewritePath=/api/sso/userinfo, /auth/realms/local_realm/protocol/openid-connect/userinfo"]}) -%}
+{%- if backend -%}
+{%- set _ = gateway_routes.append({"id": "backend", "uri": "${GATEWAY_BACKEND_URI:-http://backend:8080/}", "predicate": "Path=/api/backend/**", "filters": ["RewritePath=/api/backend/(?<urlsegments>.*), /$${urlsegments}", "RemoveResponseHeader=WWW-Authenticate"]}) -%}
+{%- set _ = gateway_routes.append({"id": "public-backend", "uri": "${GATEWAY_BACKEND_URI:-http://backend:8080/}", "predicate": "Path=/public/api/backend/**", "filters": ["RewritePath=/public/api/backend/(?<urlsegments>.*), /$${urlsegments}", "RemoveResponseHeader=WWW-Authenticate"]}) -%}
+{%- set _ = gateway_routes.append({"id": "clients-backend", "uri": "${GATEWAY_BACKEND_URI:-http://backend:8080/}", "predicate": "Path=/clients/api/backend/**", "filters": ["RewritePath=/clients/api/backend/(?<urlsegments>.*), /$${urlsegments}", "RemoveResponseHeader=WWW-Authenticate"]}) -%}
+{%- endif -%}
+{%- if frontend -%}
+{%- set _ = gateway_routes.append({"id": "frontend", "uri": "${GATEWAY_FRONTEND_URI:-http://frontend:8080/}", "predicate": "Path=/**", "filters": []}) -%}
+{%- endif -%}
+x-healthcheck: &healthcheck
+  interval: 15s
+  timeout: 5s
+  retries: 5
+  start_period: 30s
+
 services:
   {% if backend %}
   backend:
     build:
       context: ./{{ module_name }}-backend
       dockerfile: Dockerfile
-    env_file:
-      - ./.env
     ports:
       - "8080:8080"
+    environment:
+      {{ env_prefix }}AUTH_ENABLED: "${AUTH_ENABLED:-true}"
+      {{ env_prefix }}SSO_ISSUER_URI: "${SSO_ISSUER_URI:-http://localhost:8100/auth/realms/local_realm}"
+      {{ env_prefix }}SSO_JWK_SET_URI: "${SSO_JWK_SET_URI:-http://refarch-keycloak:8100/auth/realms/local_realm/protocol/openid-connect/certs}"
+      {{ env_prefix }}SSO_CLIENT_ID: "${SSO_CLIENT_ID:-local}"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/actuator/health')"]
   {% endif %}
   {% if frontend %}
   frontend:
@@ -16,12 +39,96 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8081:8080"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
   {% endif %}
   {% if job %}
   job:
     build:
       context: ./{{ module_name }}-job
       dockerfile: Dockerfile
-    env_file:
-      - ./.env
+  {% endif %}
+  {% if backend or frontend %}
+  refarch-keycloak:
+    profiles:
+      - refarch
+    image: quay.io/keycloak/keycloak:26.6.4@sha256:0aae0de7fca85525f727d3354df17896092de8bb26ae4c12d89c77e5df8cbce4
+    command:
+      - start-dev
+      - --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Browser-reachable issuer URL (including /auth context path); internal calls use refarch-keycloak.
+      # Named refarch-keycloak (not keycloak) so Podman does not copy a host "127.0.0.1 keycloak"
+      # /etc/hosts entry into containers and shadow Docker/Podman DNS.
+      KC_HOSTNAME: http://localhost:8100/auth
+      KC_HTTP_PORT: 8100
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "8100:8100"
+    volumes:
+      - ./keycloak/local_realm-realm.json:/opt/keycloak/data/import/local_realm-realm.json:ro
+    healthcheck:
+      <<: *healthcheck
+      start_period: 60s
+      test:
+        - "CMD-SHELL"
+        - "{ printf 'HEAD /auth/health/ready HTTP/1.0\r\n\r\n' >&0; grep 'HTTP/1.0 200'; } 0<>/dev/tcp/localhost/9000"
+
+  refarch-gateway:
+    profiles:
+      - refarch
+    image: ghcr.io/it-at-m/refarch/refarch-gateway:1.10.2@sha256:f24e12962045eb27d6a35d02d1358f6c5ac1268ed1b8cb44e0f3df9850b8c870
+    depends_on:
+      refarch-keycloak:
+        condition: service_healthy
+      {% if backend %}
+      backend:
+        condition: service_healthy
+      {% endif %}
+      {% if frontend %}
+      frontend:
+        condition: service_healthy
+      {% endif %}
+    ports:
+      - "8083:8080"
+    environment:
+      SERVER_PORT: 8080
+      CONFIG_MAP5XXTO400: "${GATEWAY_MAP_5XX_TO_400:-true}"
+      ALLOWED_ORIGINS_PUBLIC: http://localhost:*
+      ALLOWED_ORIGINS_CLIENTS: http://localhost:*
+      # Required for local X-Forwarded-* headers (e.g. Swagger UI). Do not use .* in production.
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_TRUSTED_PROXIES: ".*"
+      {% for route in gateway_routes %}
+      {% set route_idx = loop.index0 %}
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_ROUTES_{{ route_idx }}_ID: {{ route.id }}
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_ROUTES_{{ route_idx }}_URI: "{{ route.uri }}"
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_ROUTES_{{ route_idx }}_PREDICATES_0: "{{ route.predicate }}"
+      {% for filter in route.filters %}
+      {% set filter_idx = loop.index0 %}
+      SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_ROUTES_{{ route_idx }}_FILTERS_{{ filter_idx }}: "{{ filter }}"
+      {% endfor %}
+      {% endfor %}
+      SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_SSO_AUTHORIZATIONURI: http://localhost:8100/auth/realms/local_realm/protocol/openid-connect/auth
+      SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_SSO_TOKENURI: http://refarch-keycloak:8100/auth/realms/local_realm/protocol/openid-connect/token
+      SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_SSO_USERINFOURI: http://refarch-keycloak:8100/auth/realms/local_realm/protocol/openid-connect/userinfo
+      SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_SSO_JWKSETURI: http://refarch-keycloak:8100/auth/realms/local_realm/protocol/openid-connect/certs
+      SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_SSO_USERNAMEATTRIBUTE: sub
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_SSO_PROVIDER: sso
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_SSO_CLIENTID: local
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_SSO_CLIENTSECRET: client_secret
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_SSO_AUTHORIZATIONGRANTTYPE: authorization_code
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_SSO_REDIRECTURI: http://localhost:8083/login/oauth2/code/sso
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_SSO_SCOPE: "profile, openid, roles"
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWKSETURI: http://refarch-keycloak:8100/auth/realms/local_realm/protocol/openid-connect/certs
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ""
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      <<: *healthcheck
+      start_period: 45s
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/liveness"]
   {% endif %}

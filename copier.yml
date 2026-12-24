@@ -18,6 +18,7 @@ _exclude:
   - "{% if not backend %}{{ module_name }}-backend/**{% endif %}"
   - "{% if not job %}{{ module_name }}-job{% endif %}"
   - "{% if not job %}{{ module_name }}-job/**{% endif %}"
+  - "{% if not backend and not frontend %}keycloak{% endif %}"
 
 project_name:
   type: str

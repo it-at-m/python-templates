@@ -1,0 +1,59 @@
+from collections.abc import Callable
+from functools import lru_cache
+from typing import Any
+
+import jwt
+from fastapi import Depends, HTTPException, Security, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jwt import PyJWKClient
+from jwt.exceptions import PyJWTError
+
+from .settings import settings
+
+# auto_error=False lets us return 401 (instead of HTTPBearer default 403) and omit WWW-Authenticate.
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+@lru_cache(maxsize=4)
+def get_jwks_client(jwks_uri: str) -> PyJWKClient:
+    return PyJWKClient(jwks_uri)
+
+
+def get_current_claims(
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+) -> dict[str, Any]:
+    """Validate the Bearer JWT (e.g. relayed by refarch-gateway TokenRelay) and return its claims."""
+    if not settings.auth_enabled:
+        return {}
+
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+
+    try:
+        signing_key = get_jwks_client(settings.resolved_jwk_set_uri).get_signing_key_from_jwt(credentials.credentials)
+        return jwt.decode(
+            credentials.credentials,
+            key=signing_key.key,
+            algorithms=["RS256"],
+            audience=settings.sso_client_id,
+            issuer=settings.sso_issuer_uri,
+        )
+    except (PyJWTError, OSError) as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
+
+
+def get_roles(claims: dict[str, Any]) -> list[str]:
+    """Extract client roles from Keycloak's resource_access.<client_id>.roles claim."""
+    roles = claims.get("resource_access", {}).get(settings.sso_client_id, {}).get("roles", [])
+    return [role for role in roles if isinstance(role, str)] if isinstance(roles, list) else []
+
+
+def require_roles(*required_roles: str) -> Callable[..., dict[str, Any]]:
+    """Require authentication and at least one of the given Keycloak client roles."""
+
+    def role_checker(claims: dict[str, Any] = Depends(get_current_claims)) -> dict[str, Any]:
+        if settings.auth_enabled and required_roles and not set(get_roles(claims)).intersection(required_roles):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+        return claims
+
+    return role_checker
