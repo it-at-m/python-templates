@@ -5,7 +5,20 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="{{ project_name | upper | replace('-', '_') }}_", env_file=".env", extra="ignore")
 
     app_name: str = "{{ project_name }} backend"
+    app_version: str = "0.1.0"
     log_level: str = "INFO"
+    root_path: str = ""
+    sbom_enabled: bool = True
+
+    # OAuth2 / Keycloak resource server settings (for use behind refarch-gateway or standalone)
+    auth_enabled: bool = False
+    sso_issuer_uri: str = "http://localhost:8100/auth/realms/local_realm"
+    sso_jwk_set_uri: str = ""
+    sso_client_id: str = "local"
+
+    @property
+    def resolved_jwk_set_uri(self) -> str:
+        return self.sso_jwk_set_uri or f"{self.sso_issuer_uri.rstrip('/')}/protocol/openid-connect/certs"
 
 
 settings = Settings()

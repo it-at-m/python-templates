@@ -1,0 +1,213 @@
+# RefArch gateway & frontend compatibility
+
+This template is designed to run behind [`it-at-m` RefArch API Gateway](https://github.com/it-at-m/refarch/tree/main/refarch-gateway) and work with the [RefArch Vue frontend](https://github.com/it-at-m/refarch-templates/tree/main/frontend) (`it-at-m/refarch-templates/frontend`).
+
+Verified against `refarch-gateway` 1.10.2, Keycloak 26.6.4, and `openapi-generator-cli` 7.28.0 (`typescript-fetch`).
+
+## Quick start: standalone vs. RefArch stack
+
+The `compose.yaml` file supports two modes:
+
+1. **Standalone (default):** Runs the selected backend, frontend, and job services without Keycloak or the gateway.
+   - Protected example endpoint `/api/me` still validates tokens (`AUTH_ENABLED=true` by default in Compose) if you provide a valid Keycloak JWT, or you can set `AUTH_ENABLED=false` in `.env` for local development without Keycloak.
+2. **RefArch profile (`refarch`):** Adds a local Keycloak instance and `refarch-gateway` wired to the backend and frontend.
+
+```bash
+# Optional: customize local defaults
+cp .env.example .env
+
+# Start the RefArch stack (use `podman compose` instead of `docker compose` with Podman)
+docker compose --profile refarch up --build
+```
+
+Once healthy:
+
+| Service                                                  | URL                                              |
+| -------------------------------------------------------- | ------------------------------------------------ |
+| Application via `refarch-gateway` (open the app here)    | `http://localhost:8083`                          |
+| Gateway health                                           | `http://localhost:8083/actuator/health`          |
+| Keycloak admin console                                   | `http://localhost:8100/auth` (`admin` / `admin`) |
+| Backend direct (bypassing gateway, local debugging only) | `http://localhost:8080`                          |
+| Frontend container direct                                | `http://localhost:8081`                          |
+
+### Local development users & client
+
+The imported realm `local_realm` (`keycloak/local_realm-realm.json`) matches the RefArch local development setup:
+
+| Username | Password | Client role (`local`) |
+| -------- | -------- | --------------------- |
+| `none`   | `none`   | _(no roles)_          |
+| `reader` | `reader` | `reader`              |
+| `writer` | `writer` | `writer`              |
+
+- Confidential client `local` with secret `client_secret` (used for both gateway SSO login and backend JWT audience).
+- Client roles `reader` and `writer` are mapped into `resource_access.local.roles` on both access tokens and `/userinfo` responses (via the `roles` scope).
+- `local_audience` scope adds `local` to the JWT `aud` claim.
+- `basic` scope includes `sub` (required explicitly on custom Keycloak 26 realms because `sub` lives in the `basic` scope).
+
+::: warning Local development only
+These credentials, secrets, and `redirectUris` (`http://*`, `https://*`) are for local development. Configure proper client secrets, redirect URIs, hostnames, and TLS for production deployments.
+:::
+
+## How authentication works between gateway, browser, and Python
+
+1. The browser authenticates against the gateway (`oauth2Login`). The gateway keeps the OAuth2 tokens in the server-side session and issues a `SESSION` cookie to the browser.
+2. On calls to session routes (such as `/api/backend/**`), the gateway's `TokenRelay=` default filter converts the session into an `Authorization: Bearer <access_token>` header to the backend.
+3. Gateway default filters also run `RemoveRequestHeader=cookie` and `RemoveRequestHeader=x-xsrf-token` **before** forwarding:
+   - **Your FastAPI backend never receives cookies or `X-XSRF-TOKEN`.** Do not implement cookie sessions or CSRF middleware in FastAPI — CSRF is enforced by the gateway.
+4. FastAPI validates the Bearer JWT statelessly as an OAuth2 resource server (`security.py`) using `pyjwt[crypto]`:
+   - RS256 signature via Keycloak JWKS (`{{ project_name | upper | replace('-', '_') }}_SSO_JWK_SET_URI`)
+   - Expiry (`exp`), issuer (`iss` = `{{ project_name | upper | replace('-', '_') }}_SSO_ISSUER_URI`), and audience (`aud` = `{{ project_name | upper | replace('-', '_') }}_SSO_CLIENT_ID`)
+
+### Why `SSO_ISSUER_URI` and `SSO_JWK_SET_URI` differ locally
+
+In the local Compose stack:
+
+- Keycloak is configured with `KC_HOSTNAME=http://localhost:8100/auth` (including `/auth` — otherwise Keycloak replaces the `/auth` context path in URLs). Tokens therefore always carry `iss = http://localhost:8100/auth/realms/local_realm`, which browsers on your machine can reach directly.
+- Containers fetch keys and exchange codes via the internal container DNS name `refarch-keycloak` (`http://refarch-keycloak:8100/...`), so containers never need `localhost` to point to Keycloak and you do not need to edit `/etc/hosts`.
+- The backend service is deliberately named `refarch-keycloak` (not `keycloak`): Podman copies host `/etc/hosts` entries (such as `127.0.0.1 keycloak`, common on RefArch developer machines) into container `/etc/hosts`, which would shadow container DNS for a service named `keycloak` and cause `Connection refused` on token exchange.
+
+For external environments (e.g. Kubernetes or a shared Keycloak), set `{{ project_name | upper | replace('-', '_') }}_SSO_ISSUER_URI` to the public issuer URL and `{{ project_name | upper | replace('-', '_') }}_SSO_JWK_SET_URI` to the in-cluster JWKS URL.
+
+## Protecting endpoints and checking roles
+
+Apply `get_current_claims` or `require_roles` per route or router:
+
+```python
+from typing import Any
+from fastapi import Depends, APIRouter
+from {{ module_name }}.security import get_current_claims, require_roles
+
+router = APIRouter(dependencies=[Depends(get_current_claims)])
+
+@router.get("/protected")
+async def protected(claims: dict[str, Any] = Depends(get_current_claims)):
+    return {"sub": claims["sub"]}
+
+@router.post("/writer-action", dependencies=[Depends(require_roles("writer"))])
+async def writer_action():
+    return {"ok": True}
+```
+
+Semantics match the RefArch security model:
+
+| Situation                                               | Status | Gateway / frontend behavior                                                                      |
+| ------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------ |
+| Missing or invalid Bearer token on a protected route    | `401`  | Gateway rewrites body to generic authentication error; omits `WWW-Authenticate` via route filter |
+| Valid JWT, missing required role                        | `403`  | RefArch frontend shows "not enough permissions" message                                          |
+| Endpoint without `get_current_claims` / `require_roles` | Public | Works for both anonymous and logged-in users                                                     |
+
+Roles are extracted from `resource_access.<SSO_CLIENT_ID>.roles` (Keycloak client roles), matching RefArch's default role authorities configuration (not `realm_access.roles` or `scope`).
+
+## Gateway route conventions
+
+The Compose `refarch-gateway` service preconfigures these routes:
+
+| Gateway path              | Auth at gateway                                                    | CSRF at gateway                   | Rewritten path on backend     |
+| ------------------------- | ------------------------------------------------------------------ | --------------------------------- | ----------------------------- |
+| `/api/sso/userinfo`       | Session (relays token)                                             | N/A (GET)                         | Keycloak `/userinfo` endpoint |
+| `/api/backend/**`         | Session cookie (`oauth2Login`)                                     | Required on POST/PUT/PATCH/DELETE | `/**` (prefix stripped)       |
+| `/public/api/backend/**`  | Public (`permitAll`)                                               | Required on POST/PUT/PATCH/DELETE | `/**` (prefix stripped)       |
+| `/clients/api/backend/**` | Direct Bearer JWT (`oauth2ResourceServer`)                         | Disabled                          | `/**` (prefix stripped)       |
+| `/**` (catch-all)         | Session (`oauth2Login` authenticated, except actuator permit-list) | Standard                          | Frontend (`/`)                |
+
+Notes:
+
+- **Unauthenticated browser calls to `/api/backend/**`get a`302`redirect** to Keycloak login (not JSON`401`) — that is normal RefArch session behavior. Client-side fetches should use `redirect: "manual"`and reload on`opaqueredirect`(as RefArch`fetch-utils.ts` does).
+- **CSRF also applies to public POST routes.** Sending `X-XSRF-TOKEN` matching the `XSRF-TOKEN` cookie is required for POST/PUT/DELETE on `/api/**` and `/public/**`.
+- To also permit specific custom paths without authentication or CSRF, configure gateway `refarch.security.public-patterns`, `refarch.security.client-patterns`, and `refarch.security.csrf-whitelisted`.
+
+### Running host processes instead of Compose services
+
+To run `refarch-gateway` and Keycloak in Compose while running the Python backend or Vite dev server on your host:
+
+1. Start backend locally: `cd {{ module_name }}-backend && uv run python main.py` (port `8080`).
+2. Or start Vite locally: `cd {{ module_name }}-frontend && npm run dev` (port `8081`, proxies `/api` and `/actuator` to `http://localhost:8083`).
+3. In `.env`, point gateway routes to the host (Compose already adds `host.docker.internal:host-gateway` for Linux):
+
+```dotenv
+GATEWAY_BACKEND_URI=http://host.docker.internal:8080/
+GATEWAY_FRONTEND_URI=http://host.docker.internal:8081/
+```
+
+Always access the application **through the gateway (`http://localhost:8083`)**, not directly on `localhost:8081`. RefArch documents an infinite reload loop on session expiry when opening the frontend directly (`known-issues.md`).
+
+## Behavior of built-in gateway filters
+
+| Gateway behavior                                                      | Effect on FastAPI backend                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GlobalBackend5xxTo400Mapper` (`config.map5xxto400: true` by default) | Any backend `5xx` (unhandled exception, DB down) is returned to callers as **HTTP 400** with body `{"status":400,"error":"Bad Request"}`. Original error is logged on the gateway. Set `GATEWAY_MAP_5XX_TO_400=false` in `.env` to disable during development.                                              |
+| `GlobalAuthenticationErrorFilter`                                     | Replaces response body of every backend `401` with `{"status":401,"error":"Authentication Error"}`. Custom FastAPI `401` detail strings are intentionally discarded.                                                                                                                                        |
+| `RemoveResponseHeader=WWW-Authenticate` (route filter)                | Prevents `WWW-Authenticate: Bearer` headers on downstream responses. Already included on backend routes in `compose.yaml` — keep it on custom backend routes too.                                                                                                                                           |
+| `GlobalRequestParameterPollutionFilter`                               | Rejects duplicate query parameters (`?tag=a&tag=b`) with **400** before they reach FastAPI. This breaks default FastAPI `list[str] = Query(...)` parameters unless you whitelist their names in gateway `refarch.security.parameter-pollution-whitelisted` or pass comma-separated values / request bodies. |
+| Parameter pollution `sort` param                                      | If implementing Spring-style pagination with repeated `sort` parameters, add `sort` to `refarch.security.parameter-pollution-whitelisted`.                                                                                                                                                                  |
+| CORS (`globalcors` on `/public/**` and `/clients/**`)                 | Leave `CORSMiddleware` **disabled** on FastAPI behind the gateway. RefArch documents duplicate `Access-Control-Allow-Origin` failures when both gateway and backend set CORS headers. Configure `ALLOWED_ORIGINS_PUBLIC` / `ALLOWED_ORIGINS_CLIENTS` on the gateway instead.                                |
+
+## Actuator endpoints compatibility
+
+| Endpoint                                                   | Response                                              | Notes                                                                                                                                               |
+| ---------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/actuator/health` (on gateway origin)                     | `{"status":"UP"}`                                     | Answered by gateway's own actuator (`checkHealth` / API gateway status in RefArch frontend)                                                         |
+| `/actuator/health` (on backend container)                  | `{"status":"UP"}`                                     | Matches `ActuatorApi.health()` in RefArch frontend; `/actuator/health/liveness` and `/actuator/health/readiness` also exist                         |
+| `/api/backend/actuator/health`                             | `{"status":"UP"}`                                     | Requires gateway session authentication (not on gateway's `permitAll` list), works for logged-in users via browser session                          |
+| `/actuator/info` (on gateway origin)                       | `{"application": {"name": ..., "version": ...}, ...}` | Answered by gateway's own actuator                                                                                                                  |
+| `/actuator/info` on backend & `/api/backend/actuator/info` | `{"application": {"name": ..., "version": ...}}`      | Matches RefArch `AppInfo` type; `/api/*/actuator/info` is `permitAll` on gateway                                                                    |
+| `/actuator/sbom/application` on backend                    | CycloneDX JSON                                        | Available on container at `/api/backend/actuator/sbom/application` (requires session login via gateway); disable with `{{ project_name | upper | replace('-', '_') }}_SBOM_ENABLED=false` |
+
+Note on `/actuator/sbom/application` on the gateway origin: requests to that exact root path are answered by the **gateway's own** Spring Actuator SBOM endpoint, not the backend's. Backend SBOM is exposed under `/api/backend/actuator/sbom/application`. For security implications of exposing SBOMs, see the main [guide](./index.md#sbom-software-bill-of-materials).
+
+## OpenAPI export and using the RefArch Vue frontend
+
+FastAPI emits **OpenAPI 3.1** natively (do not only override `app.openapi_version = "3.0.3"` — Pydantic v2 still emits `anyOf` null unions that are invalid in 3.0). OpenAPI Generator `typescript-fetch` (tested with version `7.28.0`, same as RefArch `openapitools.json`, and `validationAttributes: true`) consumes FastAPI's native 3.1 schema cleanly: it generates `BaseAPI`, `Configuration`, `ActuatorApi` with `.health()`, and `*PropertyValidationAttributesMap` used by RefArch's `useOpenApiRules`, and the result compiles cleanly with `tsc --strict`.
+
+### Exporting the spec
+
+Run from `{{ module_name }}-backend/`:
+
+```bash
+# Example: export directly into a RefArch frontend workspace layout
+mkdir -p ../api-spec
+uv run python -m {{ module_name }}.export_openapi -o ../api-spec/refarch-backend.json
+```
+
+Naming the file `refarch-backend.json` makes `openapi-generator-cli`'s `#{name}` placeholder equal to `refarch-backend`, so the generated client lands in `src/apis/generated/refarch-backend` and matches RefArch's `ApiFactory.ts` import (`@/apis/generated/refarch-backend`) without edits.
+
+### Configuring `refarch-templates/frontend`
+
+1. Export the OpenAPI JSON into `<refarch-project>/api-spec/refarch-backend.json` (or adjust the `openapitools.json` `glob` to wherever you store it).
+2. In `frontend/openapitools.json`, set the generator input glob to your JSON files:
+
+   ```json
+   {
+     "generator-cli": {
+       "version": "7.28.0",
+       "generators": {
+         "backend": {
+           "generatorName": "typescript-fetch",
+           "glob": "../api-spec/*.json",
+           "output": "#{cwd}/src/apis/generated/#{name}",
+           "additionalProperties": {
+             "supportsES6": true,
+             "enumPropertyNaming": "UPPERCASE",
+             "disallowAdditionalPropertiesIfNotPresent": false,
+             "useSingleRequestParameter": false,
+             "validationAttributes": true
+           }
+         }
+       }
+     }
+   }
+   ```
+
+3. Set `VITE_BASE_API_PATH="/api/backend"` in `frontend/.env` (RefArch default). Calls through `ApiFactory` go to `/api/backend/<route>`, and the gateway's `RewritePath` strips `/api/backend` before reaching FastAPI.
+4. Tag and `operation_id` conventions:
+   - The template already configures `/actuator/health` with tag `Actuator` and `operation_id="health"` so `ApiFactory.getInstance(ActuatorApi).health()` works out of the box (returns `{"status": "UP"}`).
+   - For your domain routers, set `tags=["the-entity"]` (generates `TheEntityApi`) and `operation_id` matching the method names called by the frontend.
+   - Browser `ApiFactory` calls do not need `accessToken` in `Configuration` because authentication uses the gateway session cookie plus `X-XSRF-TOKEN` (already handled by RefArch's `ApiFactory` middleware). JWT `Authorization` is only needed if calling Python endpoints directly or through `/clients/**`.
+
+### Data contract notes
+
+- **Pagination:** RefArch Java template pages return `{ content: [...], page: { number, size, totalElements, totalPages } }` and take `pageNumber` and `pageSize` query params. Bare FastAPI `list[...]` responses or `limit`/`offset` params work fine with your own frontend, but match the Spring shape if reusing RefArch UI components for paged tables.
+- **Validation errors:** FastAPI returns `422` with `{"detail": [...]}` by default, whereas Spring typically returns `400`. Handle `422` in API calls or map `RequestValidationError` to `400` if required by callers.
+- **Optimistic locking (`If-Match`):** RefArch `putConfig`/`patchConfig` send `If-Match: body.version` when `version` is present. Implement `If-Match` / `ETag` handling in FastAPI if using those helpers with versioned DTOs.
+- **CSP when serving RefArch's own Vue build with this nginx:** `default.conf` sets `default-src 'self'` (so `connect-src` falls back to `'self'`). RefArch's frontend AppSwitcher and avatar integrations call external URLs (`VITE_APPSWITCHER_URL`, `VITE_AD2IMAGE_URL`). Relax `connect-src` and `img-src` for those origins (or set `VITE_APPSWITCHER_URL=""`) if hosting that build with this template's nginx config.

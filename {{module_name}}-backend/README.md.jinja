@@ -13,6 +13,64 @@ uv run python main.py
 
 `uv sync` creates `uv.lock`. Commit `uv.lock` to version control — it is required for the reproducible Docker build (`uv sync --frozen`).
 
+## Configuration
+
+Settings use the environment prefix `{{ project_name | upper | replace('-', '_') }}_` (or `.env` in this directory):
+
+| Environment variable | Default | Description |
+| --- | --- | --- |
+| `{{ project_name | upper | replace('-', '_') }}_APP_NAME` | `{{ project_name }} backend` | Application name (shown in OpenAPI and `/actuator/info`) |
+| `{{ project_name | upper | replace('-', '_') }}_APP_VERSION` | `0.1.0` | Application version (shown in OpenAPI and `/actuator/info`) |
+| `{{ project_name | upper | replace('-', '_') }}_ROOT_PATH` | *(empty)* | ASGI root path (e.g. `/api/backend` for URL generation behind a prefix) |
+| `{{ project_name | upper | replace('-', '_') }}_AUTH_ENABLED` | `false` | Validate `Authorization: Bearer` JWTs on protected endpoints |
+| `{{ project_name | upper | replace('-', '_') }}_SSO_ISSUER_URI` | `http://localhost:8100/auth/realms/local_realm` | Expected JWT `iss` claim (must match the token issuer URL) |
+| `{{ project_name | upper | replace('-', '_') }}_SSO_JWK_SET_URI` | derived from issuer | JWKS endpoint URL (set to an internal URL if issuer host is only reachable by browsers) |
+| `{{ project_name | upper | replace('-', '_') }}_SSO_CLIENT_ID` | `local` | Expected JWT `aud` and client key in `resource_access` roles |
+| `{{ project_name | upper | replace('-', '_') }}_SBOM_ENABLED` | `true` | Serve `/actuator/sbom/application` when `application.cdx.json` exists |
+
+## Actuator-compatible endpoints
+
+For compatibility with RefArch components (`refarch-gateway`, RefArch Vue frontend, OpenShift probes):
+
+- `GET /actuator/health` -> `{"status": "UP"}` (also `/actuator/health/liveness`, `/actuator/health/readiness`)
+- `GET /actuator/info` -> `{"application": {"name": ..., "version": ...}}`
+- `GET /actuator/sbom/application` -> CycloneDX SBOM JSON
+
+## Authentication & roles
+
+Behind `refarch-gateway`, browser sessions are converted to a Bearer JWT by the gateway (`TokenRelay`) and cookies/CSRF headers are stripped. The backend validates JWTs statelessly (RS256 signature via JWKS, `exp`, `iss`, `aud`) when `AUTH_ENABLED=true`.
+
+```python
+from typing import Any
+
+from fastapi import Depends
+
+from {{ module_name }}.app import app
+from {{ module_name }}.security import require_roles
+
+
+@app.get("/api/admin-example")
+async def admin_example(claims: dict[str, Any] = Depends(require_roles("writer"))):
+    return {"sub": claims["sub"]}
+```
+
+- Missing/invalid tokens return `401` (never `403` and without `WWW-Authenticate`).
+- Insufficient roles return `403`.
+- Roles are read from `resource_access.<SSO_CLIENT_ID>.roles` (Keycloak client roles).
+- Endpoints without a `get_current_claims` / `require_roles` dependency stay public.
+
+See the project docs (`docs/guide/refarch-compatibility.md`) for the full RefArch gateway and Vue frontend integration guide.
+
+## Export OpenAPI specification
+
+Writes an OpenAPI JSON document without starting a server:
+
+```bash
+uv run python -m {{ module_name }}.export_openapi -o openapi.json
+```
+
+The schema uses OpenAPI 3.1 (FastAPI default), which `openapi-generator-cli` (`typescript-fetch`, verified with 7.28.0) consumes directly.
+
 ## SBOM (CycloneDX)
 
 Generate a CycloneDX SBOM of production dependencies (direct and transitive) locally with:
@@ -21,6 +79,4 @@ Generate a CycloneDX SBOM of production dependencies (direct and transitive) loc
 uv export --format cyclonedx1.5 --no-dev --output-file application.cdx.json
 ```
 
-The `sbom.yml` GitHub Actions workflow generates and uploads this file automatically on pull requests, pushes to `main`, and manual runs.
-
-When running inside Docker (where the SBOM is generated at build time), it is also exposed at `/actuator/sbom/application`. Returns `404` locally unless `application.cdx.json` exists in this directory.
+The `sbom.yml` GitHub Actions workflow generates and uploads this file automatically on pull requests, pushes to `main`, and manual runs. When running inside Docker (where the SBOM is generated at build time), it is also served at `/actuator/sbom/application` unless disabled.
